@@ -243,5 +243,7 @@ all five files.
 
 - `.github/workflows/tests.yml` builds, tests and runs clippy on Linux, Windows and macOS for
   every pull request and every push to `main`.
-- `.github/workflows/release.yml` runs when a GitHub release is created. It builds `wm-tools`
-  and `dso3d12-gui` for each platform and attaches the packages assembled from `packaging/`.
+- `.github/workflows/release.yml` runs when a `v*` tag is pushed, or manually. It builds
+  `wm-tools` and `dso3d12-gui` for each platform from the packages assembled from `packaging/`
+  and attaches them to the tag's release, creating a draft release if there is none. A manual run
+  without a tag only produces downloadable test packages.

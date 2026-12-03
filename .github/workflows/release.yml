@@ -1,15 +1,38 @@
 name: build and release
 
+# One build per trigger:
+# - Pushing a tag `v*` builds every platform and attaches the packages to the
+#   tag's release, creating a draft release if there is none yet (a prerelease
+#   draft when the tag has a suffix, e.g. v0.4.0-rc1). Publishing the draft
+#   afterwards does not rebuild anything.
+# - A manual run on a branch builds test packages, downloadable as workflow
+#   artifacts. A manual run with `tag` builds that tag and attaches the
+#   packages to its release (draft or published), replacing older ones.
+# GitHub starts no workflows for draft releases, and a draft made in the web UI
+# does not create its tag until it is published, so release events are not used.
+
 on:
-  release:
-    types: [created, published]
+  push:
+    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and attach to its release (empty: test packages only)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
+# Never build the same tag (or branch) twice at once.
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
+  # Tag whose release receives the packages; empty for test builds.
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
 jobs:
   build:
@@ -43,6 +66,7 @@ jobs:
             target: x86_64-apple-darwin
             cli_archive: wm-tools-cli-macos-x86_64.zip
             gui_archive: dso3d12-gui-macos-x86_64.zip
+            dmg: DSO3D12-macos-x86_64.dmg
             gui_binary: dso3d12-gui
             flash_binary: flash
             capture_binary: capture
@@ -52,12 +76,15 @@ jobs:
             target: aarch64-apple-darwin
             cli_archive: wm-tools-cli-macos-arm64.zip
             gui_archive: dso3d12-gui-macos-arm64.zip
+            dmg: DSO3D12-macos-arm64.dmg
             gui_binary: dso3d12-gui
             flash_binary: flash
             capture_binary: capture
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -160,16 +187,24 @@ jobs:
       - name: Stage macOS GUI package
         if: runner.os == 'macOS'
         shell: bash
-        env:
-          APP_VERSION: ${{ github.event.release.tag_name || github.ref_name }}
         run: |
           set -euo pipefail
+          # The bundle version must be numeric: v0.4.0-rc1 -> 0.4.0. Test
+          # builds use the workspace version from Cargo.toml.
+          if [[ -n "$RELEASE_TAG" ]]; then
+            version="${RELEASE_TAG#v}"
+            version="${version%%-*}"
+          else
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
           mkdir -p dist
           ./packaging/macos/create_app_bundle.sh \
             --dmg \
             --output-dir dist \
             --binary-path "target/${{ matrix.platform.target }}/release/dso3d12-gui" \
-            --version "${APP_VERSION:-0.0.0}"
+            --version "${version:-0.0.0}"
+          # One DMG per architecture; the script always names it DSO3D12.dmg.
+          mv dist/DSO3D12.dmg "dist/${{ matrix.platform.dmg }}"
           cp packaging/common/README-gui.txt dist/README-gui.txt
           cp packaging/macos/README-unsigned.txt dist/README-unsigned.txt
           ditto -c -k --sequesterRsrc --keepParent dist/DSO3D12.app "dist/${{ matrix.platform.gui_archive }}"
@@ -188,7 +223,7 @@ jobs:
           # Bundle GUI zip + sha256 into a single archive
           (cd dist && zip "${{ matrix.platform.gui_archive }}-bundle.zip" "${{ matrix.platform.gui_archive }}" "${{ matrix.platform.gui_archive }}.sha256")
           if [[ "${{ runner.os }}" == "macOS" ]]; then
-            shasum -a 256 "dist/DSO3D12.dmg" | awk '{print $1}' > "dist/DSO3D12.dmg.sha256"
+            shasum -a 256 "dist/${{ matrix.platform.dmg }}" | awk '{print $1}' > "dist/${{ matrix.platform.dmg }}.sha256"
           fi
 
       - name: Generate checksums (Windows)
@@ -203,38 +238,58 @@ jobs:
           Compress-Archive -Path "dist/${{ matrix.platform.gui_archive }}","dist/${{ matrix.platform.gui_archive }}.sha256" -DestinationPath "dist/${{ matrix.platform.gui_archive }}-bundle.zip" -Force
 
       # --- Upload ---
+      # Every build keeps its packages as a workflow artifact. Only the
+      # `release` job below talks to the GitHub release, so the four builds
+      # never race to upload the same files.
 
-      - name: Release artifacts
-        if: github.event_name == 'release' && runner.os != 'macOS'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/${{ matrix.platform.cli_archive }}-bundle.zip
-            dist/${{ matrix.platform.gui_archive }}-bundle.zip
+      - name: Collect packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp "dist/${{ matrix.platform.cli_archive }}-bundle.zip" out/
+          cp "dist/${{ matrix.platform.gui_archive }}-bundle.zip" out/
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            cp "dist/${{ matrix.platform.dmg }}" "dist/${{ matrix.platform.dmg }}.sha256" out/
+            cp dist/README-unsigned.txt out/
+          fi
+          ls -l out
 
-      - name: Release macOS artifacts
-        if: github.event_name == 'release' && runner.os == 'macOS'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/${{ matrix.platform.cli_archive }}-bundle.zip
-            dist/${{ matrix.platform.gui_archive }}-bundle.zip
-            dist/DSO3D12.dmg
-            dist/DSO3D12.dmg.sha256
-            dist/README-unsigned.txt
-
-      - name: Upload artifacts (manual run)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Upload packages
         uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.platform.label }}-${{ matrix.platform.arch }}
-          path: |
-            dist/${{ matrix.platform.cli_archive }}
-            dist/${{ matrix.platform.cli_archive }}.sha256
-            dist/${{ matrix.platform.gui_archive }}
-            dist/${{ matrix.platform.gui_archive }}.sha256
-            dist/DSO3D12.dmg
-            dist/DSO3D12.dmg.sha256
-            dist/README-unsigned.txt
-          if-no-files-found: ignore
+          path: out/
+          if-no-files-found: error
           retention-days: 7
+
+  release:
+    name: attach to release
+    needs: build
+    # Tag pushes and manual runs with a tag; test builds stop at the artifacts.
+    if: github.ref_type == 'tag' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create draft release if missing, attach packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            flags=(--draft --verify-tag --title "$RELEASE_TAG" --generate-notes)
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "${flags[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" dist/* --clobber
