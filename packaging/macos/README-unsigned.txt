@@ -5,8 +5,10 @@ The application has NOT been signed with an Apple Developer Certificate.
 
 === Installing the Application ===
 
-1. Extract DSO3D12.app from the zip archive (or mount the DMG)
-2. Drag DSO3D12.app to your Applications folder
+1. Open the .dmg for your Mac: DSO3D12-macos-arm64.dmg (Apple Silicon) or
+   DSO3D12-macos-x86_64.dmg (Intel). Or extract DSO3D12.app from the zip archive.
+2. Drag DSO3D12 onto the Applications folder shown next to it (from the zip: into
+   your Applications folder).
 
 === Running the Application for the First Time ===
 

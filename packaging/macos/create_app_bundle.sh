@@ -123,15 +123,20 @@ echo ""
 if [[ "$CREATE_DMG" == true ]]; then
     echo "Creating DMG disk image..."
     rm -f "$DMG_PATH"
-    hdiutil create -volname "$APP_NAME" -srcfolder "$APP_DIR" -ov -format UDZO "$DMG_PATH"
+    # The image shows the app next to a link to /Applications, to drag it there.
+    DMG_STAGE="$(mktemp -d -t dso3d12-dmg)"
+    trap 'rm -rf "$DMG_STAGE"' EXIT
+    ditto "$APP_DIR" "$DMG_STAGE/$BUNDLE_NAME"
+    ln -s /Applications "$DMG_STAGE/Applications"
+    hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
     echo ""
     echo "DMG created: $DMG_PATH"
     echo ""
 else
     echo "To run the app:"
-    echo "  open $APP_DIR"
+    echo "  open \"$APP_DIR\""
     echo ""
     echo "To create a DMG for distribution:"
-    echo "  ./create_app_bundle.sh --dmg"
+    echo "  $SCRIPT_DIR/create_app_bundle.sh --dmg"
     echo ""
 fi
